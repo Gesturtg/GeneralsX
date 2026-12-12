@@ -16,13 +16,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Download artifact
-        uses: actions/download-artifact@v7
-        with:
-          name: macos-arm64-GeneralsXZH.zip
-          run-id: 48988338431
-          github-token: ${{ github.token }}
-          path: out
+      - name: Download artifact (raw zip, keeps symlinks and permissions)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p out
+          gh api "repos/${{ github.repository }}/actions/artifacts/16623717035/zip" > out/macos-arm64-GeneralsXZH.zip
+          file out/macos-arm64-GeneralsXZH.zip
+          unzip -l out/macos-arm64-GeneralsXZH.zip | tail -2
+          sha256sum out/macos-arm64-GeneralsXZH.zip
 
       - name: Push to build-output branch
         env:
