@@ -1,0 +1,37 @@
+name: Publish macOS build to a branch
+
+# Temporary helper: copies the GeneralsXZH artifact of a finished "Build macOS" run
+# into the build-output branch so it can be fetched with plain git.
+on:
+  push:
+    branches:
+      - walls-publish
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: macos-arm64-GeneralsXZH.zip
+          run-id: 48988338431
+          github-token: ${{ github.token }}
+          path: out
+
+      - name: Push to build-output branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          ls -la out
+          cd out
+          git init -q -b build-output
+          git add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "GeneralsXZH macOS build from run 48988338431"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" build-output
