@@ -1706,6 +1706,11 @@ void InGameUI::handleBuildPlacements()
 		to do is set a simple angle and have it automatically change, ug! */
 		if( TheTacticalView->screenToTerrain( &loc, &world ) )
 		{
+			// GeneralsX @feature walls 12/12/2026 a line started at an existing end post snaps next to it
+			if( isPlacementAnchored() && TheBuildAssistant->isLineBuildTemplate( m_pendingPlaceType ) )
+				TheBuildAssistant->snapLineBuildStart( m_pendingPlaceType, &world, angle,
+																							 TheGameLogic->findObjectByID( getPendingPlaceSourceObjectID() ) );
+
 			m_placeIcon[ 0 ]->setPosition( &world );
 			m_placeIcon[ 0 ]->setOrientation( angle );
 
@@ -1767,6 +1772,9 @@ void InGameUI::handleBuildPlacements()
 			if( TheTacticalView->screenToTerrain( &screenStart, &worldStart ) &&
 				TheTacticalView->screenToTerrain( &screenEnd, &worldEnd ) )
 			{
+				// GeneralsX @feature walls 12/12/2026 same snapping as the placement message
+				TheBuildAssistant->snapLineBuildStart( m_pendingPlaceType, &worldStart, angle,
+																							 TheGameLogic->findObjectByID( getPendingPlaceSourceObjectID() ) );
 				// how big are each of our objects
 				Real objectSize = m_pendingPlaceType->getTemplateGeometryInfo().getMajorRadius() * 2.0f;
 

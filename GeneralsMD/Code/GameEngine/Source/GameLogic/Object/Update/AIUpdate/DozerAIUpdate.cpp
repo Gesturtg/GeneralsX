@@ -1876,6 +1876,17 @@ void DozerAIUpdate::privateRepair( Object *obj, CommandSourceType cmdSource )
 }
 
 //-------------------------------------------------------------------------------------------------
+/** GeneralsX @feature walls: a wall segment and its end post ("<wall>EndPost") belong to the same wall */
+//-------------------------------------------------------------------------------------------------
+static AsciiString lineBuildFamily( const ThingTemplate *t )
+{
+	AsciiString name = t->getName();
+	if( name.endsWith( "EndPost" ) )
+		name.truncateBy( 7 );
+	return name;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** GeneralsX @feature walls 12/12/2026
 	* Called by dozers and workers right after their own state machine ran. If the structure they
 	* were building is a LINEBUILD segment that has just been finished, go and build the nearest
@@ -1924,7 +1935,7 @@ void DozerAIUpdate::continueLineBuild( Object *builder, ObjectID previousBuildTa
 		if( obj == built || obj->isEffectivelyDead() )
 			continue;
 
-		if( obj->getTemplate() != built->getTemplate() )
+		if( lineBuildFamily( obj->getTemplate() ) != lineBuildFamily( built->getTemplate() ) )
 			continue;
 
 		if( !obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) )

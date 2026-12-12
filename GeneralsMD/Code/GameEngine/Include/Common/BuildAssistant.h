@@ -179,6 +179,15 @@ public:
 	/// is the template a line build object, like a wall
 	virtual Bool isLineBuildTemplate( const ThingTemplate *tTemplate );
 
+	/// GeneralsX @feature walls: the post placed at both ends of a dragged line, a template named "<wall>EndPost" (or null)
+	virtual const ThingTemplate *getLineBuildEndPost( const ThingTemplate *wallTemplate );
+
+	/// GeneralsX @feature walls: nearest end post of 'postTemplate' owned by 'player' within 'radius' of 'pos'
+	virtual Object *findLineBuildEndPost( const ThingTemplate *postTemplate, const Coord3D *pos, Real radius, const Player *player );
+
+	/// GeneralsX @feature walls: if 'start' is near an existing end post of this wall, move it to the closest legal spot next to the post
+	virtual Bool snapLineBuildStart( const ThingTemplate *wallTemplate, Coord3D *start, Real angle, const Object *builderObject );
+
 	/// are all the requirements for making this unit satisfied
 	virtual CanMakeType canMakeUnit( Object *builder, const ThingTemplate *whatToBuild ) const;
 

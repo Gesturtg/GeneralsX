@@ -187,6 +187,12 @@ GameMessageDisposition PlaceEventTranslator::translateGameMessage(const GameMess
 
 				Object *builderObj = TheGameLogic->findObjectByID( TheInGameUI->getPendingPlaceSourceObjectID() );
 
+#if RTS_ZEROHOUR
+				// GeneralsX @feature walls 12/12/2026 a line started at an existing end post snaps next to it
+				if( isLineBuild )
+					TheBuildAssistant->snapLineBuildStart( build, &worldStart, angle, builderObj );
+#endif
+
 				//Kris: September 27, 2002
 				//Make sure we have enough CASH to build it! It's possible that between the
 				//time we initiated it and the time we confirm it, a hacker has stolen some of

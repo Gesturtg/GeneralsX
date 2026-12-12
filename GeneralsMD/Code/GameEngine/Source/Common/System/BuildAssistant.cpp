@@ -31,6 +31,8 @@
 // USER INCLUDES //////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include <vector>
+
 #include "Common/BuildAssistant.h"
 #include "Common/GlobalData.h"
 #include "Common/Money.h"
@@ -439,6 +441,137 @@ Object *BuildAssistant::buildObjectNow( Object *constructorObject, const ThingTe
 }
 
 //-------------------------------------------------------------------------------------------------
+/** GeneralsX @feature walls 12/12/2026
+	* Create a paid construction site for a line-built structure the same way DozerAIUpdate::construct
+	* does, without handing it to the builder yet. Returns null if the player can't pay for it. */
+//-------------------------------------------------------------------------------------------------
+static Object *createLineBuildSite( Object *constructorObject, const ThingTemplate *what,
+																		const Coord3D *pos, Real angle, Player *owningPlayer, Bool playSound )
+{
+	Money *money = owningPlayer->getMoney();
+	UnsignedInt cost = what->calcCostToBuild( owningPlayer );
+	if( money == nullptr || money->countMoney() < cost )
+		return nullptr;
+
+	Object *obj = TheThingFactory->newObject( what, owningPlayer->getDefaultTeam(),
+																						MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_UNDER_CONSTRUCTION ) );
+	obj->setProducer( constructorObject );
+	obj->setBuilder( constructorObject );
+
+	money->withdraw( cost, playSound );
+
+	obj->setPosition( pos );
+	obj->setOrientation( angle );
+
+	TheTerrainLogic->flattenTerrain( obj );
+	Coord3D adjustedPos = *pos;
+	adjustedPos.z = TheTerrainLogic->getGroundHeight( pos->x, pos->y );
+	obj->setPosition( &adjustedPos );
+
+	TheAI->pathfinder()->addObjectToPathfindMap( obj );
+	owningPlayer->onStructureCreated( constructorObject, obj );
+
+	obj->setConstructionPercent( 0.0f );
+
+	BodyModuleInterface *body = obj->getBodyModule();
+	if( body )
+		body->internalChangeHealth( -body->getHealth() + 1.0f );
+
+	obj->clearAndSetModelConditionFlags(
+		MAKE_MODELCONDITION_MASK2( MODELCONDITION_PARTIALLY_CONSTRUCTED, MODELCONDITION_ACTIVELY_BEING_CONSTRUCTED ),
+		MAKE_MODELCONDITION_MASK( MODELCONDITION_AWAITING_CONSTRUCTION ) );
+
+	return obj;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** GeneralsX @feature walls 12/12/2026 A wall gets automatic end posts if a template named
+	* "<wall template name>EndPost" exists. */
+//-------------------------------------------------------------------------------------------------
+const ThingTemplate *BuildAssistant::getLineBuildEndPost( const ThingTemplate *wallTemplate )
+{
+	if( wallTemplate == nullptr || !isLineBuildTemplate( wallTemplate ) )
+		return nullptr;
+
+	AsciiString postName = wallTemplate->getName();
+	if( postName.endsWith( "EndPost" ) )
+		return nullptr;
+	postName.concat( "EndPost" );
+
+	return TheThingFactory->findTemplate( postName, FALSE );
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+Object *BuildAssistant::findLineBuildEndPost( const ThingTemplate *postTemplate, const Coord3D *pos,
+																							Real radius, const Player *player )
+{
+	if( postTemplate == nullptr || pos == nullptr || player == nullptr )
+		return nullptr;
+
+	PartitionFilterSamePlayer filterPlayer( player );
+	PartitionFilter *filters[] = { &filterPlayer, nullptr };
+	ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange( pos, radius, FROM_CENTER_2D,
+																																		 filters, ITER_SORTED_NEAR_TO_FAR );
+	MemoryPoolObjectHolder hold( iter );
+	for( Object *obj = iter->first(); obj; obj = iter->next() )
+	{
+		if( !obj->isEffectivelyDead() && obj->getTemplate()->isEquivalentTo( postTemplate ) )
+			return obj;
+	}
+	return nullptr;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** GeneralsX @feature walls 12/12/2026 Starting a drag on or near an existing end post of the same
+	* wall moves the start of the new line to the closest legal spot next to that post, along the
+	* placement angle, so corners and continuations join up cleanly. Client side only; the result
+	* travels in the placement message. */
+//-------------------------------------------------------------------------------------------------
+Bool BuildAssistant::snapLineBuildStart( const ThingTemplate *wallTemplate, Coord3D *start, Real angle,
+																				 const Object *builderObject )
+{
+	if( wallTemplate == nullptr || start == nullptr || builderObject == nullptr )
+		return FALSE;
+
+	const ThingTemplate *post = getLineBuildEndPost( wallTemplate );
+	if( post == nullptr )
+		return FALSE;
+
+	const Real wallMajor = wallTemplate->getTemplateGeometryInfo().getMajorRadius();
+	const Real postRadius = max( post->getTemplateGeometryInfo().getMajorRadius(),
+															 post->getTemplateGeometryInfo().getMinorRadius() );
+
+	Object *postObj = findLineBuildEndPost( post, start, postRadius + wallMajor + 6.0f,
+																					builderObject->getControllingPlayer() );
+	if( postObj == nullptr )
+		return FALSE;
+
+	const Coord3D *postPos = postObj->getPosition();
+	const Real dirX = Cos( angle );
+	const Real dirY = Sin( angle );
+	const Real maxDist = postRadius + 3.0f * wallMajor + 12.0f;
+	for( Real t = wallMajor + 0.5f; t <= maxDist; t += 1.0f )
+	{
+		Coord3D candidate;
+		candidate.x = postPos->x + dirX * t;
+		candidate.y = postPos->y + dirY * t;
+		candidate.z = TheTerrainLogic->getGroundHeight( candidate.x, candidate.y );
+
+		if( isLocationLegalToBuild( &candidate, wallTemplate, angle,
+																TERRAIN_RESTRICTIONS | NO_OBJECT_OVERLAP |
+																IGNORE_STEALTHED | FAIL_STEALTHED_WITHOUT_FEEDBACK,
+																builderObject, nullptr ) == LBC_OK )
+		{
+			*start = candidate;
+			return TRUE;
+		}
+	}
+
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** This method will create a line of objects end to end along the line defined in 3D
 	* space from start to end.  This is especially useful in building walls */
 //-------------------------------------------------------------------------------------------------
@@ -463,22 +596,74 @@ void BuildAssistant::buildObjectLineNow( Object *constructorObject, const ThingT
 																			 objectSize, maxObjects, constructorObject );
 
 	// GeneralsX @feature walls 12/12/2026 A dozer or worker dragging out a line now lays down
-	// real construction sites, paid for one segment at a time, and then builds them one after
-	// another (see DozerAIUpdate::continueLineBuild). Previously every segment was created for
-	// free, instantly, and stayed flagged as under construction forever.
-	if( isDozer( constructorObject ) && owningPlayer != nullptr && tileBuildInfo != nullptr )
+	// real construction sites, paid for one segment at a time, plus an end post at each end of the
+	// line when the wall has one (see getLineBuildEndPost), and then builds them one after another
+	// (see DozerAIUpdate::continueLineBuild). Previously every segment was created for free,
+	// instantly, and stayed flagged as under construction forever.
+	if( isDozer( constructorObject ) && owningPlayer != nullptr && tileBuildInfo != nullptr &&
+			tileBuildInfo->tilesUsed > 0 )
 	{
 		Money *money = owningPlayer->getMoney();
-		Object *firstSite = nullptr;
+		if( money == nullptr )
+			return;
 
-		for( Int i = 0; i < tileBuildInfo->tilesUsed; i++ )
+		std::vector<Coord3D> tiles( tileBuildInfo->positions, tileBuildInfo->positions + tileBuildInfo->tilesUsed );
+		const Real wallMajor = what->getTemplateGeometryInfo().getMajorRadius();
+		const Real dirX = Cos( angle );
+		const Real dirY = Sin( angle );
+
+		const UnsignedInt segmentCost = what->calcCostToBuild( owningPlayer );
+		const ThingTemplate *post = getLineBuildEndPost( what );
+		const UnsignedInt postCost = post ? post->calcCostToBuild( owningPlayer ) : 0;
+		const UnsignedInt postCheck = TERRAIN_RESTRICTIONS | NO_OBJECT_OVERLAP | IGNORE_STEALTHED | FAIL_STEALTHED_WITHOUT_FEEDBACK;
+		Real postRadius = 0.0f;
+		if( post )
+			postRadius = max( post->getTemplateGeometryInfo().getMajorRadius(), post->getTemplateGeometryInfo().getMinorRadius() );
+
+		// the start post sits on the start end of the first segment, unless the line was started
+		// next to an existing post of this wall (snapLineBuildStart)
+		Coord3D startPostPos;
+		startPostPos.x = tiles[ 0 ].x - dirX * wallMajor;
+		startPostPos.y = tiles[ 0 ].y - dirY * wallMajor;
+		startPostPos.z = TheTerrainLogic->getGroundHeight( startPostPos.x, startPostPos.y );
+		Bool wantStartPost = post != nullptr &&
+			findLineBuildEndPost( post, &tiles[ 0 ], postRadius + 2.0f * wallMajor + 8.0f, owningPlayer ) == nullptr &&
+			isLocationLegalToBuild( &startPostPos, post, angle, postCheck, constructorObject, nullptr ) == LBC_OK;
+		Bool wantEndPost = post != nullptr;
+
+		// how many segments we can pay for, keeping enough for the posts when possible
+		const UnsignedInt available = money->countMoney();
+		const UnsignedInt postReserve = ( wantStartPost ? postCost : 0 ) + ( wantEndPost ? postCost : 0 );
+		Int affordable = (Int)tiles.size();
+		if( segmentCost > 0 )
 		{
-			const Coord3D *pos = &tileBuildInfo->positions[ i ];
-			UnsignedInt cost = what->calcCostToBuild( owningPlayer );
+			affordable = available >= postReserve ? (Int)( ( available - postReserve ) / segmentCost ) : 0;
+			if( affordable < 1 )
+			{
+				// can't afford the posts as well, so just the segments
+				wantStartPost = FALSE;
+				wantEndPost = FALSE;
+				affordable = (Int)( available / segmentCost );
+			}
+		}
+		const Int count = min( (Int)tiles.size(), affordable );
+		if( count < 1 )
+			return;
 
-			// stop the line where the money runs out
-			if( money == nullptr || money->countMoney() < cost )
-				break;
+		// check the end post spot before our own segments exist, so they don't count as obstacles
+		Coord3D endPostPos;
+		endPostPos.x = tiles[ count - 1 ].x + dirX * wallMajor;
+		endPostPos.y = tiles[ count - 1 ].y + dirY * wallMajor;
+		endPostPos.z = TheTerrainLogic->getGroundHeight( endPostPos.x, endPostPos.y );
+		if( wantEndPost &&
+				isLocationLegalToBuild( &endPostPos, post, angle, postCheck, constructorObject, nullptr ) != LBC_OK )
+			wantEndPost = FALSE;
+
+		Object *firstSite = nullptr;
+		Int lastBuilt = -1;
+		for( Int i = 0; i < count; i++ )
+		{
+			const Coord3D *pos = &tiles[ i ];
 
 			// respect prerequisites and build limits for every segment
 			if( !isPossibleToMakeUnit( constructorObject, what ) )
@@ -489,48 +674,38 @@ void BuildAssistant::buildObjectLineNow( Object *constructorObject, const ThingT
 					owningPlayer->getPlayerType() == PLAYER_HUMAN )
 				continue;
 
-			Object *obj = TheThingFactory->newObject( what, owningPlayer->getDefaultTeam(),
-																								MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_UNDER_CONSTRUCTION ) );
-			obj->setProducer( constructorObject );
-			obj->setBuilder( constructorObject );
-
-			money->withdraw( cost, firstSite == nullptr );
-
-			obj->setPosition( pos );
-			obj->setOrientation( angle );
-
-			// same placement flow as DozerAIUpdate::construct
-			TheTerrainLogic->flattenTerrain( obj );
-			Coord3D adjustedPos = *pos;
-			adjustedPos.z = TheTerrainLogic->getGroundHeight( pos->x, pos->y );
-			obj->setPosition( &adjustedPos );
-
-			TheAI->pathfinder()->addObjectToPathfindMap( obj );
-			owningPlayer->onStructureCreated( constructorObject, obj );
-
-			obj->setConstructionPercent( 0.0f );
-
-			BodyModuleInterface *body = obj->getBodyModule();
-			if( body )
-				body->internalChangeHealth( -body->getHealth() + 1.0f );
-
-			obj->clearAndSetModelConditionFlags(
-				MAKE_MODELCONDITION_MASK2( MODELCONDITION_PARTIALLY_CONSTRUCTED, MODELCONDITION_ACTIVELY_BEING_CONSTRUCTED ),
-				MAKE_MODELCONDITION_MASK( MODELCONDITION_AWAITING_CONSTRUCTION ) );
+			Object *obj = createLineBuildSite( constructorObject, what, pos, angle, owningPlayer, firstSite == nullptr );
+			if( obj == nullptr )
+				break;
 
 			if( firstSite == nullptr )
 				firstSite = obj;
+			lastBuilt = i;
+		}
+
+		if( firstSite == nullptr )
+			return;
+
+		// the posts; the end post only if the line wasn't cut short
+		if( wantStartPost )
+		{
+			clearRemovableForConstruction( post, &startPostPos, angle );
+			moveObjectsForConstruction( post, &startPostPos, angle, owningPlayer );
+			createLineBuildSite( constructorObject, post, &startPostPos, angle, owningPlayer, FALSE );
+		}
+		if( wantEndPost && lastBuilt == count - 1 )
+		{
+			clearRemovableForConstruction( post, &endPostPos, angle );
+			moveObjectsForConstruction( post, &endPostPos, angle, owningPlayer );
+			createLineBuildSite( constructorObject, post, &endPostPos, angle, owningPlayer, FALSE );
 		}
 
 		// send the builder to the first segment, it chains through the rest by itself
-		if( firstSite )
+		AIUpdateInterface *ai = constructorObject->getAIUpdateInterface();
+		if( ai )
 		{
-			AIUpdateInterface *ai = constructorObject->getAIUpdateInterface();
-			if( ai )
-			{
-				ai->aiIdle( CMD_FROM_AI );
-				ai->aiResumeConstruction( firstSite, CMD_FROM_AI );
-			}
+			ai->aiIdle( CMD_FROM_AI );
+			ai->aiResumeConstruction( firstSite, CMD_FROM_AI );
 		}
 		return;
 	}
@@ -1251,6 +1426,19 @@ BuildAssistant::TileBuildInfo *BuildAssistant::buildTiledLocations( const ThingT
 	if( tilesNeeded > maxTiles )
 		tilesNeeded = maxTiles;
 
+	// GeneralsX @fix walls 12/12/2026 Tile along the placement angle rather than the raw drag vector,
+	// so segments stay in line with their orientation when the angle is snapped to 45 degrees.
+	Coord3D lineDir;
+	lineDir.x = Cos( angle );
+	lineDir.y = Sin( angle );
+	lineDir.z = 0.0f;
+	placementLength = placementVector.x * lineDir.x + placementVector.y * lineDir.y;
+	if( placementLength < 0.0f )
+		placementLength = 0.0f;
+	tilesNeeded = REAL_TO_INT(placementLength / tilingSize) + 1;
+	if( tilesNeeded > maxTiles )
+		tilesNeeded = maxTiles;
+
 	// we're guaranteed to have at least one object so lets take care of that position now
 	positions[ 0 ] = *start;
 
@@ -1261,8 +1449,7 @@ BuildAssistant::TileBuildInfo *BuildAssistant::buildTiledLocations( const ThingT
 	//
 	Int tilesUsed = 1;  // actual objects "tiled", we are guaranteed to have at least one
 	Coord3D pos;
-	Coord3D v = placementVector;
-	v.normalize();
+	Coord3D v = lineDir;
 	for( Int i = 1; i < tilesNeeded; i++ )
 	{
 
