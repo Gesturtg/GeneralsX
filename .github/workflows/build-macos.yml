@@ -17,6 +17,9 @@ on:
         type: string
         default: ""
         description: "Git ref to checkout (branch, tag, or SHA). Leaves empty for default."
+  push:
+    branches:
+      - walls-dragbuild
   workflow_dispatch:
     inputs:
       preset:
@@ -28,7 +31,7 @@ on:
 
 jobs:
   build-mac-app:
-    name: ${{ matrix.game.id }}@${{ inputs.preset }}
+    name: ${{ matrix.game.id }}@${{ inputs.preset || 'macos-vulkan' }}
     runs-on: macos-latest
     timeout-minutes: 120
     strategy:
@@ -344,9 +347,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/Library/Caches/ccache
-          key: ccache-macos-${{ matrix.game.id }}-${{ inputs.preset }}-${{ github.sha }}
+          key: ccache-macos-${{ matrix.game.id }}-${{ inputs.preset || 'macos-vulkan' }}-${{ github.sha }}
           restore-keys: |
-            ccache-macos-${{ matrix.game.id }}-${{ inputs.preset }}-
+            ccache-macos-${{ matrix.game.id }}-${{ inputs.preset || 'macos-vulkan' }}-
 
       - name: Configure CMake (macOS)
         env:
@@ -369,7 +372,7 @@ jobs:
           echo "VULKAN_SDK=$VULKAN_SDK"
           echo "CC=$CC"
           echo "CXX=$CXX"
-          cmake --preset ${{ inputs.preset }} 2>&1 | tee logs/configure_macos.log
+          cmake --preset ${{ inputs.preset || 'macos-vulkan' }} 2>&1 | tee logs/configure_macos.log
           CONFIG_STATUS=${PIPESTATUS[0]}
           if [ $CONFIG_STATUS -eq 0 ]; then echo "✅ CMake configuration complete"; else echo "❌ CMake configuration failed"; exit 1; fi
 
@@ -386,7 +389,7 @@ jobs:
           NPROC=$(sysctl -n hw.ncpu)
           echo "Building with $NPROC parallel jobs..."
           LOG_FILE="logs/build_${{ matrix.game.log_suffix }}_macos.log"
-          cmake --build build/${{ inputs.preset }} --target ${{ matrix.game.target }} -j $NPROC 2>&1 | tee "${LOG_FILE}"
+          cmake --build build/${{ inputs.preset || 'macos-vulkan' }} --target ${{ matrix.game.target }} -j $NPROC 2>&1 | tee "${LOG_FILE}"
           BUILD_STATUS=${PIPESTATUS[0]}
           
           if [ $BUILD_STATUS -eq 0 ]; then
@@ -399,7 +402,7 @@ jobs:
 
       - name: Verify Build Artifacts
         run: |
-          BINARY="build/${{ inputs.preset }}/${{ matrix.game.value }}/${{ matrix.game.output }}"
+          BINARY="build/${{ inputs.preset || 'macos-vulkan' }}/${{ matrix.game.value }}/${{ matrix.game.output }}"
           if [ -f "$BINARY" ]; then
             echo "✅ Binary built: ${{ matrix.game.output }}"
             file "$BINARY"
@@ -415,7 +418,7 @@ jobs:
           else
             echo "❌ Binary NOT found: $BINARY"
             echo "Checking build directory:"
-            ls -la "build/${{ inputs.preset }}/${{ matrix.game.value }}/" 2>/dev/null || echo "Build directory not found"
+            ls -la "build/${{ inputs.preset || 'macos-vulkan' }}/${{ matrix.game.value }}/" 2>/dev/null || echo "Build directory not found"
             exit 1
           fi
 
