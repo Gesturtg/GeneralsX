@@ -611,7 +611,8 @@ StateReturnType DozerActionDoActionState::update()
 					/// @todo need to write this
 
 					// do some UI stuff for the controlling player
-					if( dozer->isLocallyViewed() )
+					// GeneralsX @feature walls 12/12/2026 skip the announcement for each wall segment
+					if( dozer->isLocallyViewed() && !goalObject->isKindOf( KINDOF_LINEBUILD ) )
 					{
 
 						// message the the building player
@@ -1632,8 +1633,14 @@ UpdateSleepTime DozerAIUpdate::update()
 	else
 		getObject()->setWeaponSetFlag(WEAPONSET_MINE_CLEARING_DETAIL);//maybe go clear some mines, if I feel like it
 
+	// GeneralsX @feature walls 12/12/2026 remember what we were building so we can chain wall segments
+	ObjectID lineBuildTargetID = isTaskPending( DOZER_TASK_BUILD ) ? getTaskTarget( DOZER_TASK_BUILD ) : INVALID_ID;
+
 	// run our own state machine
 	m_dozerMachine->updateStateMachine();
+
+	if( lineBuildTargetID != INVALID_ID )
+		continueLineBuild( getObject(), lineBuildTargetID );
 
 	return UPDATE_SLEEP_NONE;
 
@@ -1866,6 +1873,70 @@ void DozerAIUpdate::privateRepair( Object *obj, CommandSourceType cmdSource )
 	// start the new task
 	newTask( DOZER_TASK_REPAIR, obj );
 
+}
+
+//-------------------------------------------------------------------------------------------------
+/** GeneralsX @feature walls 12/12/2026
+	* Called by dozers and workers right after their own state machine ran. If the structure they
+	* were building is a LINEBUILD segment that has just been finished, go and build the nearest
+	* unfinished segment of the same wall that nobody else is working on. */
+//-------------------------------------------------------------------------------------------------
+void DozerAIUpdate::continueLineBuild( Object *builder, ObjectID previousBuildTargetID )
+{
+	if( builder == nullptr || builder->isEffectivelyDead() )
+		return;
+
+	Object *built = TheGameLogic->findObjectByID( previousBuildTargetID );
+	if( built == nullptr || built->isEffectivelyDead() )
+		return;
+
+	// only for wall segments that were completed just now
+	if( !built->isKindOf( KINDOF_LINEBUILD ) || built->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
+		return;
+
+	if( builder->getControllingPlayer() != built->getControllingPlayer() )
+		return;
+
+	AIUpdateInterface *ai = builder->getAIUpdateInterface();
+	if( ai == nullptr )
+		return;
+
+	DozerAIInterface *dozerAI = ai->getDozerAIInterface();
+	if( dozerAI == nullptr || dozerAI->isTaskPending( DOZER_TASK_BUILD ) )
+		return;
+
+	// look about two segment lengths beyond the neighbour, so a single skipped tile doesn't break the chain
+	Real range = built->getGeometryInfo().getMajorRadius() * 6.0f;
+	if( range < 60.0f )
+		range = 60.0f;
+
+	PartitionFilterSamePlayer filterPlayer( builder->getControllingPlayer() );
+	PartitionFilterAcceptByKindOf filterKind( MAKE_KINDOF_MASK( KINDOF_LINEBUILD ), KINDOFMASK_NONE );
+	PartitionFilterSameMapStatus filterMapStatus( builder );
+	PartitionFilter *filters[] = { &filterPlayer, &filterKind, &filterMapStatus, nullptr };
+
+	ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange( built->getPosition(), range,
+																																		 FROM_CENTER_2D, filters,
+																																		 ITER_SORTED_NEAR_TO_FAR );
+	MemoryPoolObjectHolder hold( iter );
+	for( Object *obj = iter->first(); obj; obj = iter->next() )
+	{
+		if( obj == built || obj->isEffectivelyDead() )
+			continue;
+
+		if( obj->getTemplate() != built->getTemplate() )
+			continue;
+
+		if( !obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
+			continue;
+
+		// skips segments another dozer is already building
+		if( !TheActionManager->canResumeConstructionOf( builder, obj, CMD_FROM_AI ) )
+			continue;
+
+		ai->aiResumeConstruction( obj, CMD_FROM_AI );
+		return;
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

@@ -200,6 +200,8 @@ class DozerAIUpdate : public AIUpdateInterface, public DozerAIInterface
 public:
 	static Bool findGoodBuildOrRepairPosition(const Object* me, const Object* target, Coord3D& positionOut);
 	static Object* findGoodBuildOrRepairPositionAndTarget(Object* me, Object* target, Coord3D& positionOut);
+	/// GeneralsX @feature walls: after finishing a LINEBUILD segment, move on to the next unfinished one
+	static void continueLineBuild( Object *builder, ObjectID previousBuildTargetID );
 
 public:
 

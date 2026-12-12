@@ -33,6 +33,7 @@
 
 #include "Common/BuildAssistant.h"
 #include "Common/GlobalData.h"
+#include "Common/Money.h"
 #include "Common/Player.h"
 #include "Common/ThingTemplate.h"
 #include "Common/GameAudio.h"
@@ -50,6 +51,7 @@
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BehaviorModule.h"
+#include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/CreateModule.h"
 #include "GameLogic/Module/ProductionUpdate.h"
@@ -355,7 +357,8 @@ Object *BuildAssistant::buildObjectNow( Object *constructorObject, const ThingTe
 	}
 
 	// do the build
-	if( isDozer( constructorObject ) && isLineBuildTemplate( what ) == FALSE )
+	// GeneralsX @feature walls 12/12/2026 Dozers build LINEBUILD segments like any other structure.
+	if( isDozer( constructorObject ) )
 	{
 		AIUpdateInterface *ai = constructorObject->getAIUpdateInterface();
 
@@ -458,6 +461,79 @@ void BuildAssistant::buildObjectLineNow( Object *constructorObject, const ThingT
 	// build an array of locations that we want to build from start to end
 	tileBuildInfo = buildTiledLocations( what, angle, start, end,
 																			 objectSize, maxObjects, constructorObject );
+
+	// GeneralsX @feature walls 12/12/2026 A dozer or worker dragging out a line now lays down
+	// real construction sites, paid for one segment at a time, and then builds them one after
+	// another (see DozerAIUpdate::continueLineBuild). Previously every segment was created for
+	// free, instantly, and stayed flagged as under construction forever.
+	if( isDozer( constructorObject ) && owningPlayer != nullptr && tileBuildInfo != nullptr )
+	{
+		Money *money = owningPlayer->getMoney();
+		Object *firstSite = nullptr;
+
+		for( Int i = 0; i < tileBuildInfo->tilesUsed; i++ )
+		{
+			const Coord3D *pos = &tileBuildInfo->positions[ i ];
+			UnsignedInt cost = what->calcCostToBuild( owningPlayer );
+
+			// stop the line where the money runs out
+			if( money == nullptr || money->countMoney() < cost )
+				break;
+
+			// respect prerequisites and build limits for every segment
+			if( !isPossibleToMakeUnit( constructorObject, what ) )
+				break;
+
+			clearRemovableForConstruction( what, pos, angle );
+			if( moveObjectsForConstruction( what, pos, angle, owningPlayer ) == FALSE &&
+					owningPlayer->getPlayerType() == PLAYER_HUMAN )
+				continue;
+
+			Object *obj = TheThingFactory->newObject( what, owningPlayer->getDefaultTeam(),
+																								MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_UNDER_CONSTRUCTION ) );
+			obj->setProducer( constructorObject );
+			obj->setBuilder( constructorObject );
+
+			money->withdraw( cost, firstSite == nullptr );
+
+			obj->setPosition( pos );
+			obj->setOrientation( angle );
+
+			// same placement flow as DozerAIUpdate::construct
+			TheTerrainLogic->flattenTerrain( obj );
+			Coord3D adjustedPos = *pos;
+			adjustedPos.z = TheTerrainLogic->getGroundHeight( pos->x, pos->y );
+			obj->setPosition( &adjustedPos );
+
+			TheAI->pathfinder()->addObjectToPathfindMap( obj );
+			owningPlayer->onStructureCreated( constructorObject, obj );
+
+			obj->setConstructionPercent( 0.0f );
+
+			BodyModuleInterface *body = obj->getBodyModule();
+			if( body )
+				body->internalChangeHealth( -body->getHealth() + 1.0f );
+
+			obj->clearAndSetModelConditionFlags(
+				MAKE_MODELCONDITION_MASK2( MODELCONDITION_PARTIALLY_CONSTRUCTED, MODELCONDITION_ACTIVELY_BEING_CONSTRUCTED ),
+				MAKE_MODELCONDITION_MASK( MODELCONDITION_AWAITING_CONSTRUCTION ) );
+
+			if( firstSite == nullptr )
+				firstSite = obj;
+		}
+
+		// send the builder to the first segment, it chains through the rest by itself
+		if( firstSite )
+		{
+			AIUpdateInterface *ai = constructorObject->getAIUpdateInterface();
+			if( ai )
+			{
+				ai->aiIdle( CMD_FROM_AI );
+				ai->aiResumeConstruction( firstSite, CMD_FROM_AI );
+			}
+		}
+		return;
+	}
 
 	// create an object at each position
 	for( Int i = 0; i < tileBuildInfo->tilesUsed; i++ )

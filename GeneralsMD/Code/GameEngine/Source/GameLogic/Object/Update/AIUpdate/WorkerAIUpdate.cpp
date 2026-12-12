@@ -291,8 +291,14 @@ UpdateSleepTime WorkerAIUpdate::update()
 
 		}
 
+		// GeneralsX @feature walls 12/12/2026 remember what we were building so we can chain wall segments
+		ObjectID lineBuildTargetID = isTaskPending( DOZER_TASK_BUILD ) ? getTaskTarget( DOZER_TASK_BUILD ) : INVALID_ID;
+
 		// update dozer behavior
 		m_dozerMachine->updateStateMachine();
+
+		if( lineBuildTargetID != INVALID_ID )
+			DozerAIUpdate::continueLineBuild( getObject(), lineBuildTargetID );
 
 	}
 	else
