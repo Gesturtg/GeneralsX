@@ -22,7 +22,7 @@ jobs:
         run: |
           set -e
           mkdir -p out
-          gh api "repos/${{ github.repository }}/actions/artifacts/16623717035/zip" > out/macos-arm64-GeneralsXZH.zip
+          gh api "repos/${{ github.repository }}/actions/artifacts/16625853409/zip" > out/macos-arm64-GeneralsXZH.zip
           file out/macos-arm64-GeneralsXZH.zip
           unzip -l out/macos-arm64-GeneralsXZH.zip | tail -2
           sha256sum out/macos-arm64-GeneralsXZH.zip
@@ -36,5 +36,5 @@ jobs:
           cd out
           git init -q -b build-output
           git add -A
-          git -c user.name=ci -c user.email=ci@localhost commit -qm "GeneralsXZH macOS build from run 48988338431"
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "GeneralsXZH macOS build from run 48996140263"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" build-output
